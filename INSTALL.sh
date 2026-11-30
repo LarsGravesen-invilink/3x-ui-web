@@ -339,13 +339,34 @@ generate_fresh_values() {
     ensure_backend_ports
 }
 server_ip() { IP4=$(curl -4fsS --max-time 8 https://api.ipify.org 2>/dev/null | tr -d '[:space:]' || true); public_ipv4 "${IP4:-}" || IP4=$(curl -4fsS --max-time 8 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]' || true); public_ipv4 "${IP4:-}" || { err "Не удалось определить публичный IPv4."; exit 1; }; }
+dns_a_records() {
+    local domain=$1 resolver transport answers status
+    local -a options=()
+    for resolver in 1.1.1.1 8.8.8.8; do
+        for transport in udp tcp; do
+            options=()
+            [[ "$transport" == tcp ]] && options=(+tcp)
+            status=0
+            answers=$(dig +time=5 +tries=2 "${options[@]}" "@$resolver" A "$domain" +short 2>>"$LOG" | awk '/^([0-9]{1,3}\.){3}[0-9]{1,3}$/' | sort -u) || status=$?
+            if ((status == 0)); then
+                printf '%s\n' "$answers"
+                return 0
+            fi
+        done
+    done
+    err "DNS-запрос $domain не выполнен через 1.1.1.1 и 8.8.8.8. Проверьте исходящие UDP/TCP 53 и сетевые правила VPS."
+    return 1
+}
 validate_domains() {
     server_ip
     while :; do [[ -n "$site_domain" ]] || read -r -p "Основной домен сайта и REALITY: " site_domain; site_domain=${site_domain,,}; site_domain=${site_domain%.}; valid_domain "$site_domain" && break; err "Некорректный основной домен."; site_domain=""; done
     while :; do [[ -n "$panel_domain" ]] || read -r -p "Отдельный домен панели 3x-UI: " panel_domain; panel_domain=${panel_domain,,}; panel_domain=${panel_domain%.}; valid_domain "$panel_domain" && [[ "$panel_domain" != "$site_domain" ]] && break; err "Домен панели некорректен или совпадает с основным."; panel_domain=""; done
-    local resolver=1.1.1.1 d answers a
-    dig +time=4 +tries=2 @1.1.1.1 A cloudflare.com +short >/dev/null 2>&1 || resolver=8.8.8.8
-    for d in "$site_domain" "$panel_domain"; do answers=$(dig +time=5 +tries=2 "@$resolver" A "$d" +short 2>/dev/null | awk '/^([0-9]{1,3}\.){3}[0-9]{1,3}$/' | sort -u); [[ -n "$answers" ]] || { err "A-запись $d не найдена."; exit 1; }; while read -r a; do public_ipv4 "$a" && [[ "$a" == "$IP4" ]] || { err "$d указывает на $a, сервер — $IP4."; exit 1; }; done <<<"$answers"; done
+    local d answers a
+    for d in "$site_domain" "$panel_domain"; do
+        answers=$(dns_a_records "$d") || return 1
+        [[ -n "$answers" ]] || { err "A-запись $d не найдена."; return 1; }
+        while read -r a; do public_ipv4 "$a" && [[ "$a" == "$IP4" ]] || { err "$d указывает на $a, сервер — $IP4."; return 1; }; done <<<"$answers"
+    done
     ok "DNS проверен: оба домена указывают на $IP4."
 }
 install_packages() { [[ "$INSTALL" == *y* ]] || return 0; export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends ca-certificates curl wget jq bash sudo git tar gzip xz-utils unzip openssl nginx-full certbot python3-certbot-nginx sqlite3 expect ufw netcat-openbsd iproute2 iputils-ping procps psmisc cron nano dnsutils; systemctl enable --now nginx; }
