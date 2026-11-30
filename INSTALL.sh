@@ -11,7 +11,7 @@ ERROR_REPORTED=false
 page_mode=""
 page_status=""
 PROGRESS_LINES=0
-PROGRESS_NOTICE=true
+PROGRESS_NOTICE=false
 
 ok()   { printf '\033[1;32m%s\033[0m\n' "$*"; }
 info() { printf '\033[1;34m%s\033[0m\n' "$*"; }
@@ -1217,6 +1217,7 @@ main() {
     progress 9 "$CURRENT_STAGE"
     progress_clear
     validate_domains
+    PROGRESS_NOTICE=true
 
     if [[ "$MODE" == fresh ]]; then
         run_stage 12 "Генерация безопасной конфигурации" generate_fresh_values
@@ -1224,15 +1225,19 @@ main() {
         run_stage 30 "Установка системных пакетов" install_packages
         certificate_stage 42 "Получение TLS-сертификатов"
 
+        PROGRESS_NOTICE=false
         progress 45 "Выбор версии 3x-UI"
         progress_clear
         fetch_version
+        PROGRESS_NOTICE=true
         run_stage 58 "Установка официальной панели 3x-UI" run_official_installer
         run_stage 68 "Настройка панели" configure_panel_fresh
 
+        PROGRESS_NOTICE=false
         progress 71 "Выбор страницы сайта"
         progress_clear
         choose_site_page
+        PROGRESS_NOTICE=true
         progress 74 "Страница сайта подготовлена"
         run_stage 82 "Настройка nginx и публичного SNI entry" configure_nginx
         run_stage 90 "Системная настройка и защита" tune_and_secure
