@@ -55,10 +55,19 @@ progress_clear() {
 }
 show_failure() {
     local status=$1
-    ERROR_REPORTED=true; progress_clear
-    err "Ошибка на этапе «$CURRENT_STAGE» (код $status). Лог: $LOG"
-    err "Последние строки журнала:"
-    tail -n 20 "$LOG" >&2 || true
+    ERROR_REPORTED=true
+    if { : >/dev/tty; } 2>/dev/null; then
+        progress_clear >/dev/tty 2>&1 || true
+        {
+            err "Ошибка на этапе «$CURRENT_STAGE» (код $status). Лог: $LOG"
+            err "Последние строки журнала:"
+            tail -n 20 "$LOG" >&2 || true
+        } >/dev/tty 2>&1
+    else
+        progress_clear || true
+        err "Ошибка на этапе «$CURRENT_STAGE» (код $status). Лог: $LOG"
+        err "Интерактивный терминал недоступен; последние строки смотрите в логе."
+    fi
 }
 run_stage() {
     local percent=$1 label=$2; shift 2
