@@ -1,8 +1,128 @@
-# 3x-ui-web
+# 3x-UI Plus
 
+Установщик 3x-UI с отдельным доменом панели, сайтом-маскировкой и SNI-маршрутизацией Nginx на одном публичном `:443`.
 
-bash <(curl -Ls https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-web/main/install-min.sh)
+```text
+spbspace.example.com ─┐
+                     ├─ :443 / SNI ─ Nginx stream ─ локальный HTTPS-сайт
+panel.example.com ───┘                              └ локальная 3x-UI
+```
 
+Скрипт выпускает сертификаты для обоих доменов, создаёт случайные путь и учётные данные панели, настраивает Nginx, UFW, BBR и проверяет итоговые маршруты локальными запросами с нужным SNI.
 
+## Перед запуском
 
-wget -O install-min.sh https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-web/main/install-min.sh && chmod +x install-min.sh && sudo ./install-min.sh
+- Debian 12/13 или Ubuntu 24.04/26.04;
+- root-доступ;
+- публичный IPv4 на сервере;
+- два разных домена с A-записями на этот IPv4;
+- доступность входящих TCP-портов `80` и `443`.
+
+На новой системе скрипт самостоятельно устанавливает нужные пакеты. Для HTTP-01 проверки сертификатов он останавливает Nginx и освобождает `80`/`443`; не запускайте его на сервере, где эти порты обслуживают критичный сторонний сайт.
+
+## Установка
+
+Скачайте скрипт в файл и запускайте его явно через Bash с root-правами:
+
+```bash
+curl -fL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-web/main/install-min.sh -o install-min.sh \
+  && sudo bash ./install-min.sh
+```
+
+Альтернатива с `wget`:
+
+```bash
+wget -O install-min.sh https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-web/main/install-min.sh \
+  && sudo bash ./install-min.sh
+```
+
+Скрипт запросит:
+
+1. основной домен сайта и маскировки REALITY;
+2. отдельный домен панели;
+3. версию 3x-UI;
+4. страницу-заглушку или пользовательский HTML.
+
+После завершения он выведет URL панели, логин, пароль, путь панели и текущий TLS-режим. Журнал установки: `/var/log/3x-ui-plus-install.log`.
+
+### Запуск с параметрами
+
+Домены и версию можно передать заранее:
+
+```bash
+sudo bash ./install-min.sh \
+  -reality_domain spbspace.example.com \
+  -subdomain panel.example.com \
+  -version v2.9.4
+```
+
+Параметры:
+
+| Параметр | Назначение |
+| --- | --- |
+| `-reality_domain ДОМЕН` | Основной сайт и домен маскировки REALITY. |
+| `-subdomain ДОМЕН` | Отдельный домен панели 3x-UI. |
+| `-version ТЕГ` | Версия 3x-UI, например `v2.9.4`. |
+| `-resume y` | Требовать распознавания существующей установки для восстановления. |
+| `-install y\|n` | Разрешить или запретить установку системных пакетов на fresh-установке. |
+
+## Что создаётся
+
+- 3x-UI и SQLite-база: `/usr/local/x-ui`, `/etc/x-ui`;
+- состояние установки: `/etc/3x-ui-plus.env` с правами `600`;
+- Nginx-конфигурации для обоих доменов и stream-маршрутизация `:443` по SNI;
+- сертификаты Let's Encrypt либо выбранного альтернативного ACME-провайдера;
+- корень сайта: `/var/www/html/index.html`;
+- автопродление сертификатов, правила UFW для `22`, `80`, `443` и системные настройки BBR.
+
+Панель не публикуется на случайном порту напрямую: внешний доступ идёт по адресу вида `https://panel.example.com/<случайный-путь>/` через Nginx.
+
+## REALITY и порт 443
+
+Основной домен остаётся обычным HTTPS-сайтом за Nginx. Публичный `:443` занят SNI-маршрутизацией сайта и панели. Этот сценарий **не** делает transparent REALITY на `:443`.
+
+Для REALITY создайте inbound 3x-UI на отдельном свободном внешнем порту, разрешите его в UFW и укажите основной домен как target/decoy осознанно. Перед выбором порта проверьте занятость:
+
+```bash
+ss -lntup
+```
+
+## Повторный запуск и обновление
+
+Повторный запуск установщика распознаёт состояние в `/etc/3x-ui-plus.env` или рабочую конфигурацию Nginx/3x-UI, восстанавливает маршрутизацию и выполняет сквозную проверку. Затем можно обновить 3x-UI с резервной копией в `/var/backups/3x-ui-plus`.
+
+Не передавайте `-resume y`, если это чистый сервер или незавершённая предыдущая установка: этот флаг намеренно запрещает переход к fresh-сценарию.
+
+## Управление
+
+```bash
+x-ui
+x-ui status
+x-ui restart
+journalctl -u x-ui -f
+```
+
+Изменение страницы сайта:
+
+```bash
+nano /var/www/html/index.html
+nginx -t && systemctl reload nginx
+```
+
+## Удаление
+
+Удалитель сначала показывает распознанные ресурсы и требует ввести `УДАЛИТЬ`.
+
+```bash
+curl -fL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-web/main/uninstall-min.sh -o uninstall-min.sh \
+  && sudo bash ./uninstall-min.sh
+```
+
+Для автоматизированного запуска без интерактивного подтверждения:
+
+```bash
+curl -fL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-web/main/uninstall-min.sh -o uninstall-min.sh \
+  && sudo bash ./uninstall-min.sh --yes
+```
+
+Удалитель сохраняет установленные системные пакеты, но удаляет 3x-UI/Xray, проектные Nginx-артефакты, `/var/www/html`, `/var/www/subpage`, резервные копии и сертификаты только распознанных доменов. В конце он отключает UFW — проверьте правила SSH перед повторным включением firewall.
