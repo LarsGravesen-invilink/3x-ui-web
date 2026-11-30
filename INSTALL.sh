@@ -793,6 +793,7 @@ if {$argc != 7} { exit 64 }
 set installer [lindex $argv 0]; set tag [lindex $argv 1]; set domain [lindex $argv 2]; set cert [lindex $argv 3]; set key [lindex $argv 4]; set logfile [lindex $argv 5]; set email [lindex $argv 6]; set database_selection 0
 log_file -a $logfile
 proc ask_official_question {logfile} {
+    global expect_out
     set context ""
     catch {set context [exec tail -n 10 -- $logfile]}
     if {[catch {open "/dev/tty" "w"} tty]} {
@@ -800,10 +801,10 @@ proc ask_official_question {logfile} {
         exit 70
     }
     puts $tty ""
-    puts $tty "\033[1;36m╭─ 3x-UI Plus · требуется ввод ─╮\033[0m"
-    foreach line [split $context "\n"] { puts $tty "\033[2;37m│\033[0m $line" }
-    puts $tty "\033[2;36m│ Введите ответ для официального installer.\033[0m"
-    puts -nonewline $tty "\033[1;36m╰─> \033[0m"
+    puts $tty "\033\[1;36m╭─ 3x-UI Plus · требуется ввод ─╮\033\[0m"
+    foreach line [split $context "\n"] { puts $tty "\033\[2;37m│\033\[0m $line" }
+    puts $tty "\033\[2;36m│ Введите ответ для официального installer.\033\[0m"
+    puts -nonewline $tty "\033\[1;36m╰─> \033\[0m"
     flush $tty
     expect_user -re "(.*)\n"
     set answer $expect_out(1,string)
