@@ -11,6 +11,7 @@ ERROR_REPORTED=false
 page_mode=""
 page_status=""
 PROGRESS_LINES=0
+PROGRESS_NOTICE=true
 
 ok()   { printf '\033[1;32m%s\033[0m\n' "$*"; }
 info() { printf '\033[1;34m%s\033[0m\n' "$*"; }
@@ -31,6 +32,7 @@ progress() {
     printf -v todo_part '%*s' "$empty" ''; todo_part=${todo_part// /░}
     [[ -n "$detail" ]] && ((lines++))
     [[ -n "$page_status" ]] && ((lines++))
+    [[ "$PROGRESS_NOTICE" == true ]] && ((lines += 3))
     if [[ "$PROGRESS_ACTIVE" == true ]]; then printf '\033[%dA' "$PROGRESS_LINES"; else clear 2>/dev/null || printf '\033[2J\033[H'; PROGRESS_ACTIVE=true; fi
     printf '\033[2K\r\033[1;36m╭─ %s ─╮\033[0m\n' "$title"
     printf '\033[2K\r│ \033[1;36m%s\033[0m\033[2;37m%s\033[0m │ \033[1m%3d%%\033[0m\n' "$done_part" "$todo_part" "$percent"
@@ -38,6 +40,11 @@ progress() {
     printf '\033[2K\r\033[1;37m%s\033[0m\n' "$text"
     [[ -n "$detail" ]] && printf '\033[2K\r\033[2;36m↳\033[0m %s\n' "$detail"
     [[ -n "$page_status" ]] && printf '\033[2K\r%s\n' "$page_status"
+    if [[ "$PROGRESS_NOTICE" == true ]]; then
+        printf '\033[2K\r\n'
+        printf '\033[2K\r\033[2;37mУстановка может занять больше времени, чем обычно.\033[0m\n'
+        printf '\033[2K\r\033[2;37mНе прерывайте установку: дождитесь окончания или вывода ошибки.\033[0m\n'
+    fi
     stale=$((PROGRESS_LINES - lines))
     while ((stale-- > 0)); do printf '\033[2K\r\n'; done
     PROGRESS_LINES=$lines
@@ -762,10 +769,33 @@ run_official_installer() {
 set timeout 120
 log_user 0
 if {$argc != 7} { exit 64 }
-set installer [lindex $argv 0]; set tag [lindex $argv 1]; set domain [lindex $argv 2]; set cert [lindex $argv 3]; set key [lindex $argv 4]; set logfile [lindex $argv 5]; set email [lindex $argv 6]
+set installer [lindex $argv 0]; set tag [lindex $argv 1]; set domain [lindex $argv 2]; set cert [lindex $argv 3]; set key [lindex $argv 4]; set logfile [lindex $argv 5]; set email [lindex $argv 6]; set database_selection 0
 log_file -a $logfile
+proc ask_official_question {logfile} {
+    set context ""
+    catch {set context [exec tail -n 10 -- $logfile]}
+    if {[catch {open "/dev/tty" "w"} tty]} {
+        puts stderr "ОШИБКА: официальный installer запросил ввод, но терминал недоступен"
+        exit 70
+    }
+    puts $tty ""
+    puts $tty "\033[1;36m╭─ 3x-UI Plus · требуется ввод ─╮\033[0m"
+    foreach line [split $context "\n"] { puts $tty "\033[2;37m│\033[0m $line" }
+    puts $tty "\033[2;36m│ Введите ответ для официального installer.\033[0m"
+    puts -nonewline $tty "\033[1;36m╰─> \033[0m"
+    flush $tty
+    expect_user -re "(.*)\n"
+    set answer $expect_out(1,string)
+    close $tty
+    return $answer
+}
 spawn env XUI_NONINTERACTIVE=0 bash $installer $tag
 expect {
+    -nocase -re {database[^\r\n]*selection} { set database_selection 1; exp_continue }
+    -nocase -re {choose[ \t]*\[1\][^\r\n]*} {
+        if {$database_selection} { send -- "1\r"; set database_selection 0; exp_continue }
+        set answer [ask_official_question $logfile]; send -- "$answer\r"; exp_continue
+    }
     -nocase -re {customize[^\r\n]*panel port[^\r\n]*} { send -- "n\r"; exp_continue }
     -nocase -re {choose ssl certificate setup method[^\r\n]*} { exp_continue }
     -nocase -re {choose an option[^\r\n]*default[^\r\n]*ip[^\r\n]*} { send -- "3\r"; exp_continue }
@@ -777,6 +807,7 @@ expect {
     -nocase -re {set[^\r\n]*certificate[^\r\n]*(for )?panel[^\r\n]*} { send -- "y\r"; exp_continue }
     -nocase -re {(continue|proceed|start installation)[^\r\n]*} { send -- "y\r"; exp_continue }
     -nocase -re {(enable|install)[^\r\n]*(geodata|bbr)[^\r\n]*} { send -- "n\r"; exp_continue }
+    -nocase -re {([^\r\n]*(choose|enter|input|select|type|confirm|password|username|email)[^\r\n]*[:?][ \t]*)} { set answer [ask_official_question $logfile]; send -- "$answer\r"; exp_continue }
     -nocase -re {ipv6} { puts stderr "ОШИБКА: мастер перешёл к IP-сертификату вместо пользовательского"; exit 71 }
     timeout { puts stderr "ОШИБКА: неизвестный или изменившийся prompt мастера. Укажите вручную option 3, домен $domain, сертификат $cert и ключ $key"; exit 70 }
     eof { catch wait result; exit [lindex $result 3] }
