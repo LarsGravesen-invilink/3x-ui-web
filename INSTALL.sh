@@ -70,7 +70,14 @@ on_unexpected_error() {
     [[ "$ERROR_REPORTED" == true ]] || show_failure "$status"
     exit "$status"
 }
+on_exit() {
+    local status=$?
+    progress_clear
+    trap - EXIT
+    exit "$status"
+}
 trap on_unexpected_error ERR
+trap on_exit EXIT
 
 XUIDB=/etc/x-ui/x-ui.db
 STATE=/etc/3x-ui-plus.env
@@ -374,7 +381,7 @@ clean_install() { systemctl stop x-ui nginx 2>/dev/null || true; rm -rf /usr/loc
 cert_pair_valid() {
     local domain=$1 cert=$2 key=$3 cert_pub key_pub sans
     [[ -s "$cert" && -s "$key" ]] || return 1
-    openssl x509 -in "$cert" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+    openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 || return 1
     cert_pub=$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256 2>/dev/null) || return 1
     key_pub=$(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null | openssl dgst -sha256 2>/dev/null) || return 1
     [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || return 1
@@ -567,7 +574,7 @@ valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535)); }
 valid_path() { [[ "$1" =~ ^[A-Za-z0-9_-]{4,80}$ ]]; }
 valid_email() { [[ ${#1} -le 254 && "$1" =~ ^[A-Za-z0-9.!#$%\&*+/=?^_{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]]; }
 valid_domain "$SITE_DOMAIN" && valid_domain "$PANEL_DOMAIN" && [[ "$SITE_DOMAIN" != "$PANEL_DOMAIN" ]] && valid_path "$PANEL_PATH" && valid_port "$PANEL_PORT" && valid_port "$SITE_BACKEND_PORT" && valid_port "$PANEL_BACKEND_PORT" && valid_email "$EMAIL" || exit 2
-cert_ok() { [[ -s "$2" && -s "$3" ]] && openssl x509 -in "$2" -noout -checkend 86400 -checkhost "$1" >/dev/null 2>&1 && [[ "$(openssl x509 -in "$2" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256)" == "$(openssl pkey -in "$3" -pubout -outform DER | openssl dgst -sha256)" ]]; }
+cert_ok() { [[ -s "$2" && -s "$3" ]] && openssl x509 -in "$2" -noout -checkend 0 -checkhost "$1" >/dev/null 2>&1 && [[ "$(openssl x509 -in "$2" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256)" == "$(openssl pkey -in "$3" -pubout -outform DER | openssl dgst -sha256)" ]]; }
 find_cert() {
     local d=$1 dir name listed
     shopt -s nullglob
@@ -782,8 +789,8 @@ run_official_installer() {
         cert="$temp_tls/cert.pem"; key="$temp_tls/key.pem"
     fi
     [[ -s "$cert" && -s "$key" ]] || { err "Временная или публичная пара сертификатов отсутствует."; return 1; }
-    if grep -q 'XUI_NONINTERACTIVE' "$installer" && grep -q 'XUI_SSL_MODE' "$installer" && grep -q 'XUI_CERT_PATH' "$installer" && grep -q 'XUI_KEY_PATH' "$installer"; then
-        XUI_NONINTERACTIVE=1 XUI_SSL_MODE=custom XUI_CERT_PATH="$cert" XUI_KEY_PATH="$key" XUI_DB_TYPE=sqlite bash "$installer" "$PANEL_VERSION" || status=$?
+    if grep -q 'XUI_NONINTERACTIVE' "$installer" && grep -q 'XUI_SSL_MODE' "$installer"; then
+        XUI_NONINTERACTIVE=1 XUI_SSL_MODE=none XUI_DB_TYPE=sqlite XUI_PANEL_PORT="$panel_port" XUI_USERNAME="$panel_user" XUI_PASSWORD="$panel_pass" XUI_WEB_BASE_PATH="$panel_path" bash "$installer" "$PANEL_VERSION" || status=$?
     else
         cat >"$expect_script" <<'EXPECT'
 #!/usr/bin/expect -f
@@ -792,18 +799,19 @@ log_user 0
 if {$argc != 7} { exit 64 }
 set installer [lindex $argv 0]; set tag [lindex $argv 1]; set domain [lindex $argv 2]; set cert [lindex $argv 3]; set key [lindex $argv 4]; set logfile [lindex $argv 5]; set email [lindex $argv 6]; set database_selection 0
 log_file -a $logfile
-proc ask_official_question {logfile} {
+proc ask_official_question {context} {
     global expect_out
-    set context ""
-    catch {set context [exec tail -n 10 -- $logfile]}
+    regsub -all {\033\[[0-9;]*[[:alpha:]]} $context "" context
+    set lines [split [string trim $context] "\n"]
+    if {[llength $lines] > 14} { set lines [lrange $lines end-13 end] }
     if {[catch {open "/dev/tty" "w"} tty]} {
         puts stderr "ОШИБКА: официальный installer запросил ввод, но терминал недоступен"
         exit 70
     }
     puts $tty ""
-    puts $tty "\033\[1;36m╭─ 3x-UI Plus · требуется ввод ─╮\033\[0m"
-    foreach line [split $context "\n"] { puts $tty "\033\[2;37m│\033\[0m $line" }
-    puts $tty "\033\[2;36m│ Введите ответ для официального installer.\033\[0m"
+    puts $tty "\033\[1;36m╭─ 3x-UI Plus · требуется решение ─────────────────────────────╮\033\[0m"
+    foreach line $lines { puts $tty "\033\[2;37m│\033\[0m $line" }
+    puts $tty "\033\[2;36m├─ Введите ответ для official installer и нажмите Enter. ──────┤\033\[0m"
     puts -nonewline $tty "\033\[1;36m╰─> \033\[0m"
     flush $tty
     expect_user -re "(.*)\n"
@@ -816,7 +824,7 @@ expect {
     -nocase -re {database[^\r\n]*selection} { set database_selection 1; exp_continue }
     -nocase -re {choose[ \t]*\[1\][^\r\n]*} {
         if {$database_selection} { send -- "1\r"; set database_selection 0; exp_continue }
-        set answer [ask_official_question $logfile]; send -- "$answer\r"; exp_continue
+        set answer [ask_official_question $expect_out(buffer)]; send -- "$answer\r"; exp_continue
     }
     -nocase -re {customize[^\r\n]*panel port[^\r\n]*} { send -- "n\r"; exp_continue }
     -nocase -re {choose ssl certificate setup method[^\r\n]*} { exp_continue }
@@ -828,8 +836,8 @@ expect {
     -nocase -re {modify[^\r\n]*reloadcmd[^\r\n]*} { send -- "n\r"; exp_continue }
     -nocase -re {set[^\r\n]*certificate[^\r\n]*(for )?panel[^\r\n]*} { send -- "y\r"; exp_continue }
     -nocase -re {(continue|proceed|start installation)[^\r\n]*} { send -- "y\r"; exp_continue }
-    -nocase -re {(enable|install)[^\r\n]*(geodata|bbr)[^\r\n]*} { send -- "n\r"; exp_continue }
-    -nocase -re {([^\r\n]*(choose|enter|input|select|type|confirm|password|username|email)[^\r\n]*[:?][ \t]*)} { set answer [ask_official_question $logfile]; send -- "$answer\r"; exp_continue }
+    -nocase -re {(enable|install)[^\r\n]*(geodata|bbr)[^\r\n]*} { send -- "y\r"; exp_continue }
+    -nocase -re {([^\r\n]*(choose|enter|input|select|type|confirm|password|username|email)[^\r\n]*[:?][ \t]*)} { set answer [ask_official_question $expect_out(buffer)]; send -- "$answer\r"; exp_continue }
     -nocase -re {ipv6} { puts stderr "ОШИБКА: мастер перешёл к IP-сертификату вместо пользовательского"; exit 71 }
     timeout { puts stderr "ОШИБКА: неизвестный или изменившийся prompt мастера. Укажите вручную option 3, домен $domain, сертификат $cert и ключ $key"; exit 70 }
     eof { catch wait result; exit [lindex $result 3] }
@@ -858,12 +866,16 @@ COMMIT;
 SQL
     [[ "$(setting webDomain)" == "$panel_domain" ]]
 }
+bind_panel_loopback() {
+    /usr/local/x-ui/x-ui setting -listenIP 127.0.0.1
+}
 configure_panel_fresh() {
     [[ -f "$XUIDB" ]] || { err "База 3x-UI не найдена."; exit 1; }
     local count
     count=$(sqlite3 "$XUIDB" 'SELECT count(*) FROM inbounds;' 2>/dev/null) || { err "Не удалось проверить новую базу 3x-UI."; return 1; }
     [[ "$count" == 0 ]] || { err "Официальный installer создал $count inbound(s) в новой БД; автоматическое удаление запрещено. Удалите их вручную и повторите запуск."; return 1; }
     /usr/local/x-ui/x-ui setting -username "$panel_user" -password "$panel_pass" -port "$panel_port" -webBasePath "$panel_path"
+    bind_panel_loopback || { err "Не удалось привязать панель к 127.0.0.1."; return 1; }
     set_panel_display_domain || { err "Не удалось задать домен панели в настройках 3x-UI."; return 1; }
     if [[ "$tls_mode" == https ]]; then
         /usr/local/x-ui/x-ui cert -webCert "/root/cert/$panel_domain/fullchain.pem" -webCertKey "/root/cert/$panel_domain/privkey.pem"
@@ -1066,25 +1078,40 @@ EOF
 tune_and_secure() { local p; for p in 'net.core.default_qdisc=fq' 'net.ipv4.tcp_congestion_control=bbr' 'fs.file-max=2097152' 'net.ipv4.tcp_timestamps=1' 'net.ipv4.tcp_sack=1' 'net.ipv4.tcp_window_scaling=1' 'net.core.rmem_max=16777216' 'net.core.wmem_max=16777216' 'net.ipv4.tcp_rmem=4096 87380 16777216' 'net.ipv4.tcp_wmem=4096 65536 16777216'; do grep -qxF "$p" /etc/sysctl.conf || echo "$p" >>/etc/sysctl.conf; done; sysctl -p >/dev/null; { crontab -l 2>/dev/null || true; } | grep -vE '3x-ui-plus|3x-ui-min|certbot renew.*systemctl stop nginx' | crontab -; { crontab -l 2>/dev/null || true; echo '@daily x-ui restart >/dev/null 2>&1 && nginx -s reload'; } | crontab -; systemctl enable --now certbot.timer >/dev/null 2>&1 || true; ufw --force disable >/dev/null 2>&1 || true; ufw allow 22/tcp; ufw allow 80/tcp; [[ "$tls_mode" == https ]] && ufw allow 443/tcp || true; ufw --force enable; }
 e2e() { local code scheme port; if [[ "$tls_mode" == http ]]; then scheme=http; port=80; else scheme=https; port=443; fi; code=$(curl -ksS --resolve "$panel_domain:$port:127.0.0.1" -o /dev/null -w '%{http_code}' "$scheme://$panel_domain/$panel_path/" || true); [[ "$code" == 200 ]] || { err "E2E панели: HTTP $code."; return 1; }; code=$(curl -ksS --resolve "$panel_domain:$port:127.0.0.1" -o /dev/null -w '%{http_code}' "$scheme://$panel_domain/" || true); [[ "$code" == 200 ]] || { err "E2E сайта на домене панели: HTTP $code."; return 1; }; code=$(curl -ksS --resolve "$site_domain:$port:127.0.0.1" -o /dev/null -w '%{http_code}' "$scheme://$site_domain/" || true); [[ "$code" == 200 ]] || { err "E2E сайта: HTTP $code."; return 1; }; ok "E2E сайта и панели по $scheme пройден."; }
 
+panel_api_token() {
+    local token
+    token=$(/usr/local/x-ui/x-ui setting -getApiToken 2>/dev/null | sed -nE 's/^apiToken:[[:space:]]*([^[:space:]]+).*$/\1/p' | head -1) || token=""
+    printf '%s' "$token"
+}
+
 show_summary() {
+    progress_clear
     clear
-    local pass=$panel_pass user=$panel_user version scheme=https tls_note=""
+    local pass=$panel_pass user=$panel_user version scheme=https tls_note="" api_token
     if [[ "$tls_mode" == http ]]; then scheme=http; tls_note=$'\n[ВАЖНО: ВРЕМЕННЫЙ HTTP]\n  Учётные данные передаются без шифрования. Выполните как можно скорее:\n  sudo /root/runssl.sh\n  Лог: /var/log/3x-ui-plus-runssl.log'; fi
     [[ "$panel_password_known" == true ]] || pass='(сохранён в 3x-UI; изменить через x-ui)'
     [[ -n "$user" ]] || user='(сохранён в 3x-UI; посмотреть или изменить через x-ui)'
+    api_token=$(panel_api_token); [[ -n "$api_token" ]] || api_token='(не определён)'
     version=$(current_version)
     cat <<EOF
 +--------------------------------------------------------------------+
-|                   3x-UI Plus: итоговая конфигурация                 |
+|                    3x-UI Plus · панель готова                     |
 +--------------------------------------------------------------------+
-  Основной сайт / REALITY : $scheme://$site_domain/
-  Сайт на домене панели   : $scheme://$panel_domain/
-  Публичная панель        : $scheme://$panel_domain/$panel_path/
-  Страница сайта         : $page_mode
-  Версия 3x-UI            : $version
-  Сертификаты             : $cert_provider; обновление: $cert_renewal
-  Логин                    : $user
-  Пароль                   : $pass
+  Публичный адрес      : $scheme://$panel_domain/$panel_path/
+  Сайт / REALITY       : $scheme://$site_domain/
+  Домен панели         : $scheme://$panel_domain
+  Внутренний порт      : 127.0.0.1:$panel_port (только nginx)
+  Путь панели          : /$panel_path/
+  Логин                : $user
+  Пароль               : $pass
+  API token            : $api_token
+  База данных          : SQLite
+  Сертификаты          : $cert_provider; обновление: $cert_renewal
+  Версия 3x-UI         : $version
+  Страница сайта       : $page_mode
+
+  Не открывайте внутренний порт панели в UFW и не используйте его
+  как публичный URL: внешний доступ всегда идёт через домен и nginx.
 $tls_note
 
 [Управление страницей]
@@ -1121,7 +1148,17 @@ $tls_note
 +--------------------------------------------------------------------+
 EOF
 }
-repair() { [[ "$tls_mode" == http ]] || certificates; set_panel_display_domain; configure_nginx; systemctl daemon-reload; systemctl enable x-ui.service >/dev/null 2>&1 || true; x-ui restart; e2e; save_state; }
+repair() {
+    [[ "$tls_mode" == http ]] || certificates
+    set_panel_display_domain
+    bind_panel_loopback
+    configure_nginx
+    systemctl daemon-reload
+    systemctl enable x-ui.service >/dev/null 2>&1 || true
+    x-ui restart
+    e2e
+    save_state
+}
 update_panel() {
     local backup before_user before_port before_path
     CURRENT_STAGE="Резервное копирование перед обновлением"; progress 10 "$CURRENT_STAGE"
